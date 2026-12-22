@@ -1,0 +1,24 @@
+# Opens pull requests when something this repository depends on has a new version: the NuGet
+# packages of the Xbox app and of the screenshot tool, and the GitHub Actions of the workflows.
+# The ported libraries (libdvdcss, libaacs, libbdplus) are C# ports in engine/, not packages:
+# their upstream changes are reviewed by hand.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directories:
+      - /xbox-app/xISOBurn
+      - /tools/web-screenshots
+    schedule:
+      interval: weekly
+    ignore:
+      # Microsoft unlisted 6.2.15; 6.2.14 is the latest listed version.
+      - dependency-name: Microsoft.NETCore.UniversalWindowsPlatform
+        versions: ["6.2.15"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
