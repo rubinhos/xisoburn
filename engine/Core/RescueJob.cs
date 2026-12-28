@@ -156,6 +156,12 @@ namespace xISOBurn.Core
         private byte[] _originalErrorPage; // MODE page 01h as found, to restore
 
         private readonly bool _extraRetryPass;
+
+        /// <summary>
+        /// An outside BD+ implementation the app offers for this copy (MakeMKV's libmmbd on the PC, when the
+        /// user accepts it); null for the built-in one only. The app disposes of it after the run.
+        /// </summary>
+        public Bluray.Bdplus.IBdplusExternal ExternalBdplus;
         private long _retried, _recovered;
 
         // Quick refusals: the drive answers a READ with an error at once, without the seconds of retries
@@ -424,7 +430,7 @@ namespace xISOBurn.Core
             if (_bd != null)
                 _log.Info("Blu-ray this run: " + _bd.UnitsDecrypted.ToString("N0") + " AACS unit(s) decrypted" +
                           (_bd.UnitsFailed > 0 ? ", " + _bd.UnitsFailed.ToString("N0") + " could not be decrypted (copied as read)" : "") +
-                          (_bd.BdplusReady ? ", " + _bd.PatchesApplied.ToString("N0") + " BD+ patch(es) applied" : "") +
+                          (_bd.BdplusReady ? ", " + _bd.PatchesApplied.ToString("N0") + " BD+ patch(es) applied (" + _bd.BdplusSource + ")" : "") +
                           (_bd.MarkDecrypted ? ", " + _bd.RenamesApplied + " directory entr(y/ies) renamed to mark the image as decrypted" : "") + "." +
                           (_bd.BdplusMissing ? " BD+ NOT applied: the clips it protects keep their errors (see the BD+ lines of this log for what to install)." : ""));
             if (_retried > 0)
@@ -754,6 +760,7 @@ namespace xISOBurn.Core
             }
             var session = new BluRaySession(_drive, _log, (uint)_cfg.TimeoutSeconds, BluRaySession.KeysFolder(_folder));
             session.MarkDecrypted = _cfg.MarkBlurayDecrypted;
+            session.ExternalBdplus = ExternalBdplus;
             bool ok;
             try { ok = await session.StartAsync(_ct); }
             catch (OperationCanceledException) { throw; }

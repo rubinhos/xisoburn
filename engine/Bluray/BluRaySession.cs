@@ -35,6 +35,8 @@ namespace xISOBurn.Bluray
             public long Units;
             public int CpsUnit = -1;
             public List<BdplusPatch> Patches;
+            /// <summary>The outside BD+ implementation has no fixups for this clip.</summary>
+            public bool NoExternalFixups;
         }
 
         private struct Run
@@ -51,6 +53,16 @@ namespace xISOBurn.Bluray
         /// <summary>The disc uses BD+ but no conversion table was obtained: the copy lacks the BD+ fixups.</summary>
         public bool BdplusMissing { get; private set; }
         public long UnitsDecrypted, UnitsFailed, PatchesApplied;
+
+        /// <summary>
+        /// An outside BD+ implementation the app offers (on the PC, MakeMKV's libmmbd when the user accepts
+        /// it); tried first on a BD+ disc. The app owns it and disposes of it after the copy. Set before StartAsync.
+        /// </summary>
+        public IBdplusExternal ExternalBdplus;
+        private IBdplusExternal _ext;
+
+        /// <summary>Where the BD+ fixups come from, for the log ("" when BD+ is not applied).</summary>
+        public string BdplusSource { get; private set; } = "";
 
         /// <summary>
         /// "Mark the image as decrypted": rename AACS to AACX (and BDSVM to BDSVX when BD+ was applied) in the
@@ -230,6 +242,7 @@ namespace xISOBurn.Bluray
             Log("BD+: the disc uses BD+ (BDSVM/00000.svm, " + svmFile.Size.ToString("N0") + " bytes).");
             // The media key names a cached conversion table, also in the advice when BD+ cannot be applied.
             byte[] mk = await _aacs.GetMediaKeyAsync();
+            if (ExternalBdplus != null && await StartExternalAsync(mk, ct)) return;
             // Like libbdplus (loader_load_svm), only the 0x18-byte header and the code section it
             // declares are read, at most the VM's memory: discs pad the file (20 MiB is common), so
             // its size says nothing. Reading the whole file and refusing it when larger than the
@@ -270,6 +283,67 @@ namespace xISOBurn.Bluray
             }
             _segk = session.StreamTable;
             BdplusReady = true;
+            BdplusSource = session.Source;
+        }
+
+        /// <summary>The disc's files for the outside implementation, read through this session's UDF reader.</summary>
+        private sealed class DiscFiles : IDiscFiles
+        {
+            private readonly BluRaySession _s;
+            public DiscFiles(BluRaySession s) { _s = s; }
+
+            private static string Clean(string path) { return (path ?? "").Replace('\\', '/').TrimStart('/'); }
+
+            public long Size(string path)
+            {
+                var f = _s._udf.Find(Clean(path));
+                return f != null ? f.Size : -1;
+            }
+
+            public int Read(string path, long offset, byte[] buf, int bufOffset, int count)
+            {
+                return _s.ReadDiscFileSync(Clean(path), offset, buf, bufOffset, count);
+            }
+        }
+
+        /// <summary>
+        /// The outside BD+ implementation (libbluray's no-menu sequence: start, then the conversion table event
+        /// with the number of titles). True when it is in use; false, with the reason in the log, otherwise:
+        /// the copy then goes on with the built-in libbdplus port.
+        /// </summary>
+        private async Task<bool> StartExternalAsync(byte[] mk, CancellationToken ct)
+        {
+            var ext = ExternalBdplus;
+            byte[] vid = await _aacs.GetVolumeIdAsync();
+            if (vid == null)
+            {
+                Log("BD+: " + ext.Name + " not used: no Volume ID.");
+                return false;
+            }
+            int titles = 0;
+            var index = await ReadDiscFileAsync("BDMV/index.bdmv");
+            string err;
+            var parsed = index != null ? BdIndex.Parse(index, out err) : null;
+            if (parsed != null) titles = parsed.Titles;
+            Log("BD+: starting " + ext.Name + " (" + titles + " title(s))...");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            string why;
+            try { why = await Task.Run(() => ext.Start(new DiscFiles(this), vid, mk, titles), ct); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { why = ex.GetType().Name + ": " + ex.Message; }
+            if (!string.IsNullOrEmpty(ext.Details)) Log("BD+: " + ext.Name + ": " + ext.Details + ".");
+            if (why != null)
+            {
+                Log("BD+: " + ext.Name + " could not be used: " + why + ". Trying the built-in BD+ instead.");
+                return false;
+            }
+            _ext = ext;
+            BdplusReady = true;
+            BdplusSource = ext.Name;
+            Log("BD+: " + ext.Name + " ready in " + sw.Elapsed.TotalSeconds.ToString("0.0") + " s" +
+                (ext.Generation >= 0 ? " (content code generation " + ext.Generation + ")" : "") +
+                "; the fixups are applied to each stream unit as it is copied.");
+            return true;
         }
 
         // ------------------------------------------------------------ BD+ stream fixups (SEGK)
@@ -441,7 +515,16 @@ namespace xISOBurn.Bluray
                 }
             }
             if (AacsSession.IsEncrypted(buf, off)) return false;
-            if (s.Patches != null) ApplyPatches(s.Patches, unit * UnitBytes, buf, off);
+            if (_ext != null)
+            {
+                if (!s.NoExternalFixups)
+                {
+                    int n = _ext.Fixup(s.Clip, unit * UnitBytes, buf, off, UnitBytes);
+                    if (n > 0) PatchesApplied += n;
+                    else if (n < 0) s.NoExternalFixups = true;   // the clip has none: skip it from now on
+                }
+            }
+            else if (s.Patches != null) ApplyPatches(s.Patches, unit * UnitBytes, buf, off);
             return true;
         }
 
@@ -601,7 +684,7 @@ namespace xISOBurn.Bluray
                     }
                     if (!ok) continue;
                     for (int k = 0; k < UnitSectors; k++) ReadImage(image, lbas[k], unit, k * SectorSize);
-                    if (!AacsSession.IsEncrypted(unit, 0) && s.Patches == null) continue;
+                    if (!AacsSession.IsEncrypted(unit, 0) && s.Patches == null && (_ext == null || s.NoExternalFixups)) continue;
                     Buffer.BlockCopy(unit, 0, before, 0, UnitBytes);
                     if (!ProcessUnit(s, n, unit, 0)) continue;
                     if (Bytes.Equal(unit, 0, before, 0, UnitBytes)) continue;

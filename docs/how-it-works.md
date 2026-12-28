@@ -176,6 +176,16 @@ header (libbdplus's table: generation 1 is 2007, generation 8 is 2010 with nativ
 BD+ program with the player files will probably fail, and a conversion table made for that disc is
 what works. The log says so for such discs.
 
+**BD+ through MakeMKV (PC).** The engine can also take its BD+ fixups from an outside library with
+the libbdplus API (`IBdplusExternal`), the way libbluray (VLC, Kodi) uses MakeMKV's `libmmbd` in
+place of libbdplus. The PC apps offer it when the disc uses BD+ and an installed MakeMKV's library is
+found (the Xbox app has none). MakeMKV then reads the disc's BD+ itself before the copy (about two
+minutes for a BD-50); during the copy every decrypted stream unit goes through `bdplus_fixup`. This
+works for newer content code generations (on the generation 8 disc above: the fixups of the five
+episode clips, none elsewhere). Nothing of MakeMKV is stored: no conversion table is saved, the
+fixups only go into the image. A resumed copy (Copy / resume over a finished image) also gets them,
+in the pass over the stream units already in the image.
+
 **Titles.** The detection also reads the disc library metadata (`BDMV/META/DL/bdmt_eng.xml`, or
 the first language there) for the disc's name, and every playlist (`BDMV/PLAYLIST/*.mpls`) with the
 libbluray navigation ports. As libbluray does for a player's title list, duplicate playlists,
