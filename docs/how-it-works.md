@@ -201,9 +201,12 @@ and the titles are HDMV or BD-J programs. BD-J menus are Java programs on the di
 them as they are, and they only appear in a player with Java (PowerDVD; VLC or Kodi with a 64-bit
 Java installed). Without Java the titles play, with no menu.
 
-**Mark the image as decrypted** renames `AACS` to `AACX` (and `BDSVM` to `BDSVX` when BD+ was
-applied) in both copies of the UDF metadata, so libbluray players (VLC, Kodi) open the image without
-looking for keys. The image is then no longer identical to the disc.
+**Mark the image as decrypted** renames `AACS` to `AACX` in both copies of the UDF metadata, so libbluray
+players (VLC, Kodi) open the image without looking for keys. When BD+ was applied, `BDSVM` becomes
+`MAKEMKV` (the root directory grows by 4 bytes in its sector): libbluray then treats the image as a
+MakeMKV backup and its BD-J layer answers the disc's BD+ handshake itself, so Java menus that wait for
+BD+ (Fox discs) start. If the root directory's layout does not allow the longer name, `BDSVX` is used.
+Copying again over an older image marked with `BDSVX` renames it to `MAKEMKV`. The image is then no longer identical to the disc.
 
 A copy that is resumed also gets a decrypt pass over the stream units already in the image, so an
 image started without keys (or by an older version) ends up decrypted once the keys are there.

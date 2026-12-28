@@ -65,7 +65,7 @@ namespace xISOBurn.Bluray
         public string BdplusSource { get; private set; } = "";
 
         /// <summary>
-        /// "Mark the image as decrypted": rename AACS to AACX (and BDSVM to BDSVX when BD+ was applied) in the
+        /// "Mark the image as decrypted": rename AACS to AACX (and BDSVM to MAKEMKV, or BDSVX, when BD+ was applied) in the
         /// image's directory, main and mirror metadata, so players that see those folders (libbluray: VLC,
         /// Kodi...) treat the disc as unprotected. Set before StartAsync.
         /// </summary>
@@ -76,6 +76,33 @@ namespace xISOBurn.Bluray
             public long Lba;
             public UdfDirEntry Entry;
             public string From, To;
+            /// <summary>0: same-length name; 1: longer name in the root directory's data; 2: the root's file entry.</summary>
+            public int Kind;
+        }
+
+        /// <summary>
+        /// "BDSVM" (or the "BDSVX" of an older marked image) becomes "MAKEMKV": libbluray (VLC, Kodi) then sees
+        /// a MakeMKV backup and its BD-J layer answers the disc's BD+ handshake itself, so the menus run
+        /// (disc.c disc_get_data, org.videolan.mmbd). The longer name grows the root directory by a few bytes
+        /// in its sector, and its file entry with it (main and mirror metadata). False if the layout does
+        /// not allow it (the caller then falls back to BDSVX).
+        /// </summary>
+        private bool PlanMakemkv()
+        {
+            var root = _udf.Root;
+            UdfDirEntry e = null;
+            foreach (var x in _udf.Entries)
+                if (x.IsDirectory && string.Equals(x.Path, "BDSVM", StringComparison.Ordinal)) e = x;
+            if (root == null || root.Embedded || root.FeLba < 0 || root.DataLba < 0 || root.Size + 4 > SectorSize ||
+                e == null || e.Lba != root.DataLba || e.Offset + e.Length > root.Size)
+                return false;
+            foreach (var lba in new[] { root.DataLba, _udf.MirrorLba(root.DataLba) })
+                if (lba >= 0) _renames.Add(new Rename { Lba = lba, Entry = e, From = "BDSVM", To = "MAKEMKV", Kind = 1 });
+            foreach (var lba in new[] { root.FeLba, _udf.MirrorLba(root.FeLba) })
+                if (lba >= 0) _renames.Add(new Rename { Lba = lba, Entry = e, Kind = 2 });
+            Log("Blu-ray: the image will have BDSVM renamed to MAKEMKV (root directory at sector " + root.DataLba + ", its entry at " +
+                root.FeLba + ", and their mirrors), so libbluray players (VLC, Kodi) see a MakeMKV-style backup and run its BD-J menus.");
+            return true;
         }
 
         private readonly List<Rename> _renames = new List<Rename>();
@@ -98,13 +125,28 @@ namespace xISOBurn.Bluray
                 (mirror >= 0 && mirror != e.Lba ? ", mirror " + mirror : "") + "), so players treat it as an unprotected disc.");
         }
 
+        /// <summary>Bytes the root directory grows by when 'e' (BDSVM) is named MAKEMKV.</summary>
+        private static int MakemkvGrowth(UdfDirEntry e)
+        {
+            int liu = e.NameOffset - 38;
+            return ((38 + liu + "MAKEMKV".Length + 1 + 3) & ~3) - e.Length;
+        }
+
         /// <summary>Applies the planned renames to the sectors in buf (count sectors starting at lba).</summary>
         private void ApplyRenames(long lba, byte[] buf, int count)
         {
             foreach (var r in _renames)
             {
                 if (r.Lba < lba || r.Lba >= lba + count) continue;
-                if (UdfReader.RenameEntry(buf, (int)(r.Lba - lba) * SectorSize + r.Entry.Offset, r.Entry, r.From, r.To)) RenamesApplied++;
+                int at = (int)(r.Lba - lba) * SectorSize;
+                bool done;
+                if (r.Kind == 1)
+                    done = UdfReader.GrowRenameEntry(buf, at, r.Entry.Offset, _udf.Root.Size, new[] { "BDSVM", "BDSVX" }, r.To) > 0;
+                else if (r.Kind == 2)
+                    done = UdfReader.GrowEntrySize(buf, at, _udf.Root.Size, MakemkvGrowth(r.Entry));
+                else
+                    done = UdfReader.RenameEntry(buf, at + r.Entry.Offset, r.Entry, r.From, r.To);
+                if (done) RenamesApplied++;
             }
         }
         private bool _failureLogged;
@@ -211,7 +253,7 @@ namespace xISOBurn.Bluray
             if (MarkDecrypted)
             {
                 PlanRename("AACS", "AACX");
-                if (BdplusReady) PlanRename("BDSVM", "BDSVX");
+                if (BdplusReady && !PlanMakemkv()) PlanRename("BDSVM", "BDSVX");
             }
             return true;
         }

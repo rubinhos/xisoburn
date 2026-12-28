@@ -40,6 +40,13 @@ namespace xISOBurn.Bluray
         public int NameOffset, NameLength; // file identifier, relative to the descriptor start
     }
 
+    /// <summary>Where the root directory's file entry and data are (to rename an entry with a longer name).</summary>
+    internal sealed class UdfRoot
+    {
+        public long FeLba = -1, DataLba = -1, Size;
+        public bool Embedded;
+    }
+
     /// <summary>Reads 'count' sectors at 'lba' into buf[0..]; false on a read error.</summary>
     internal delegate Task<bool> SectorReader(long lba, int count, byte[] buf);
 
@@ -71,6 +78,8 @@ namespace xISOBurn.Bluray
 
         public string VolumeId { get; private set; }
         public readonly List<UdfFile> Files = new List<UdfFile>();
+        /// <summary>The root directory's file entry and data location; null before OpenAsync.</summary>
+        public UdfRoot Root;
         /// <summary>Every file identifier descriptor found, with its place on the disc (main metadata copy).</summary>
         public readonly List<UdfDirEntry> Entries = new List<UdfDirEntry>();
 
@@ -278,6 +287,73 @@ namespace xISOBurn.Bluray
             return true;
         }
 
+        /// <summary>
+        /// Renames, in a sector buffer (the root directory's data at buf[sectorOff], 'dirSize' bytes used), the
+        /// identifier descriptor at fidOff from one of 'from' to the longer 'to': the following descriptors
+        /// move by the size difference (within the same sector, so their tags stay valid), and the renamed
+        /// one gets a new CRC length, CRC and checksum. The caller grows the directory's file entry by the
+        /// returned difference (GrowEntrySize). Returns 0, changing nothing, unless the descriptor is valid,
+        /// has one of the 'from' names and the result fits in the sector.
+        /// </summary>
+        public static int GrowRenameEntry(byte[] buf, int sectorOff, int fidOff, long dirSize, string[] from, string to)
+        {
+            int o = sectorOff + fidOff;
+            if (fidOff < 0 || dirSize > Block || o + 38 > buf.Length || Tag(buf, o) != 257) return 0;
+            int crcLen = Bytes.LE16(buf, o + 10);
+            if (o + 16 + crcLen > buf.Length || Crc(buf, o + 16, crcLen) != Bytes.LE16(buf, o + 8) || TagChecksum(buf, o) != buf[o + 4]) return 0;
+            int liu = Bytes.LE16(buf, o + 36), lfi = buf[o + 19], n = o + 38 + liu;
+            if (n + lfi > buf.Length || buf[n] != 8) return 0;
+            string name = Encoding.ASCII.GetString(buf, n + 1, lfi - 1);
+            if (Array.IndexOf(from, name) < 0) return 0;
+            int oldLen = (38 + liu + lfi + 3) & ~3, newLen = (38 + liu + to.Length + 1 + 3) & ~3, delta = newLen - oldLen;
+            if (delta < 0 || fidOff + oldLen > dirSize || dirSize + delta > Block) return 0;
+            int tail = (int)dirSize - (fidOff + oldLen);
+            Buffer.BlockCopy(buf, o + oldLen, buf, o + newLen, tail);
+            Array.Clear(buf, n, newLen - (38 + liu));
+            buf[o + 19] = (byte)(to.Length + 1);
+            buf[n] = 8;
+            for (int i = 0; i < to.Length; i++) buf[n + 1 + i] = (byte)to[i];
+            int newCrcLen = newLen - 16;
+            buf[o + 10] = (byte)newCrcLen;
+            buf[o + 11] = (byte)(newCrcLen >> 8);
+            ushort crc = Crc(buf, o + 16, newCrcLen);
+            buf[o + 8] = (byte)crc;
+            buf[o + 9] = (byte)(crc >> 8);
+            buf[o + 4] = TagChecksum(buf, o);
+            return delta;
+        }
+
+        /// <summary>
+        /// The (extended) file entry at buf[off] of a directory whose data grew by 'delta' bytes: information
+        /// length (and object size) from oldSize to oldSize + delta, its single allocation descriptor too when
+        /// it records exactly the old size; new CRC and checksum. False, changing nothing, unless the entry
+        /// is valid and still has oldSize.
+        /// </summary>
+        public static bool GrowEntrySize(byte[] buf, int off, long oldSize, int delta)
+        {
+            if (off < 0 || off + 216 > buf.Length) return false;
+            int tag = Tag(buf, off);
+            if (tag != 261 && tag != 266) return false;
+            int crcLen = Bytes.LE16(buf, off + 10);
+            if (off + 16 + crcLen > buf.Length || Crc(buf, off + 16, crcLen) != Bytes.LE16(buf, off + 8) || TagChecksum(buf, off) != buf[off + 4]) return false;
+            if ((long)LE64(buf, off + 56) != oldSize) return false;
+            Bytes.PutLE64(buf, off + 56, (ulong)(oldSize + delta));
+            if (tag == 266 && (long)LE64(buf, off + 64) == oldSize) Bytes.PutLE64(buf, off + 64, (ulong)(oldSize + delta));
+            int eaLen = (int)Bytes.LE32(buf, off + (tag == 261 ? 168 : 208));
+            int adStart = off + (tag == 261 ? 176 : 216) + eaLen;
+            int adType = Bytes.LE16(buf, off + 16 + 18) & 7;
+            if ((adType == 0 || adType == 1) && adStart + 4 <= buf.Length)
+            {
+                uint raw = Bytes.LE32(buf, adStart);
+                if ((raw & 0x3FFFFFFF) == oldSize) Bytes.PutLE32(buf, adStart, (raw & 0xC0000000) | (uint)(oldSize + delta));
+            }
+            ushort crc = Crc(buf, off + 16, crcLen);
+            buf[off + 8] = (byte)crc;
+            buf[off + 9] = (byte)(crc >> 8);
+            buf[off + 4] = TagChecksum(buf, off);
+            return true;
+        }
+
         private int PhysicalMapFor(int partitionNumber)
         {
             for (int i = 0; i < _maps.Count; i++)
@@ -438,6 +514,12 @@ namespace xISOBurn.Bluray
             var ads = new List<Ad>();
             var dir = await ReadEntryAsync(dirPath, part, lbn, ads);
             if (dir == null) return;
+            if (depth == 0)
+                Root = new UdfRoot
+                {
+                    FeLba = ToLba(part, lbn), Size = dir.Size, Embedded = dir.Embedded != null,
+                    DataLba = dir.Extents.Count == 1 ? dir.Extents[0].Lba : -1,
+                };
             byte[] data = await ReadAllAsync(dir, 4 * 1024 * 1024);
             if (data == null) return;
 
