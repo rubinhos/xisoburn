@@ -176,6 +176,16 @@ header (libbdplus's table: generation 1 is 2007, generation 8 is 2010 with nativ
 BD+ program with the player files will probably fail, and a conversion table made for that disc is
 what works. The log says so for such discs.
 
+**Titles.** The detection also reads the disc library metadata (`BDMV/META/DL/bdmt_eng.xml`, or
+the first language there) for the disc's name, and every playlist (`BDMV/PLAYLIST/*.mpls`) with the
+libbluray navigation ports. As libbluray does for a player's title list, duplicate playlists,
+playlists that repeat a segment more than twice and those under a minute are left out; the main
+title is chosen like libbluray (over 30 minutes: more chapters, then UHD / HD video and HEVC /
+H.264, then HD audio; then the longer one, then the one with more audio and subtitle tracks). The
+Disc box shows the disc's name, the main title (length, chapters, video, audio tracks, subtitle
+languages) and how many titles there are; the log lists them all, longest first, with their clips.
+The copy is still of the whole disc: the titles are information.
+
 **Menus.** The detection reads `BDMV/index.bdmv` and says whether the first playback, the top menu
 and the titles are HDMV or BD-J programs. BD-J menus are Java programs on the disc: the copy keeps
 them as they are, and they only appear in a player with Java (PowerDVD; VLC or Kodi with a 64-bit
