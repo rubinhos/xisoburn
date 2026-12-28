@@ -102,13 +102,19 @@ namespace xISOBurn.Bluray.Bdplus
             { 2011, 11, 16 }, { 2012, 8, 7 }, { 2013, 1, 25 }, { 2013, 4, 30 },
         };
 
-        /// <summary>Loads BDSVM/00000.svm (whole file in 'svm'). Returns null on success, else the reason.</summary>
-        public string LoadSvm(byte[] svm, out int gen, out int date)
+        /// <summary>The newest content code generation libbdplus is tested with (loader.c: "not tested / supported" above it).</summary>
+        public const int LastTestedGeneration = 3;
+
+        /// <summary>
+        /// The content code generation of a 00000.svm header (libbdplus _code_version_check), and its date
+        /// as 0xYYYYMMDD. -1 if there is no header.
+        /// </summary>
+        public static int Generation(byte[] svm, out int date)
         {
-            gen = 0;
             date = 0;
-            if (svm == null || svm.Length < 0x18) return "header missing";
+            if (svm == null || svm.Length < 0x18) return -1;
             int year = (svm[0x0d] << 8) | svm[0x0e], month = svm[0x0f], day = svm[0x10];
+            int gen;
             for (gen = 0; gen < GenTable.GetLength(0); gen++)
             {
                 if (year < GenTable[gen, 0] ||
@@ -117,6 +123,14 @@ namespace xISOBurn.Bluray.Bdplus
                     break;
             }
             date = (svm[0x0d] << 24) | (svm[0x0e] << 16) | (svm[0x0f] << 8) | svm[0x10];
+            return gen;
+        }
+
+        /// <summary>Loads BDSVM/00000.svm (its header and code section in 'svm'). Returns null on success, else the reason.</summary>
+        public string LoadSvm(byte[] svm, out int gen, out int date)
+        {
+            gen = Generation(svm, out date);
+            if (gen < 0) { gen = 0; return "header missing"; }
             uint len = ((uint)svm[0x14] << 24) | ((uint)svm[0x15] << 16) | ((uint)svm[0x16] << 8) | svm[0x17];
             if (len >= MemorySize) return "section too long (" + len + ")";
             if (svm.Length - 0x18 < len) return "file shorter than its section";

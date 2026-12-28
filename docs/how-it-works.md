@@ -152,6 +152,34 @@ not need them again.
 - A segment key (`SEGK`) table carries no patches of its own: they are hidden in the clips
   (descriptor `0x89`). They are applied in a pass over the finished image, reading each clip in
   order as a player does.
+- Only the header of `00000.svm` and the code section it declares (at most the VM's 4 MiB) are
+  read, as libbdplus does: discs pad the file, often to 20 MiB.
+
+Without a conversion table for the disc and without the `vm0` player files, BD+ cannot be applied:
+the copy is still made, AACS decrypted, but the clips BD+ protects keep their errors. The log then
+says what to install, with the name of the table for that disc (`<media key>.bin`, the media key
+being in the AACS lines of the log), and the end of the copy says that BD+ was not applied. To
+install, add with **Blu-ray keys**:
+
+- a single file: a `.bin` whose name starts with 32 hex digits (a media key) is a conversion table
+  (`bdplus/convtab`); any other file is a player file (`bdplus/vm0`), like `memory.map`,
+  `aes_keys.bin`, `ecdsa_keys.txt`, `device_discovery_1.bin` to `_5.bin` and the memory files that
+  `memory.map` names;
+- or a `.zip` with `vm0/` and `convtab/` folders, which keep their place.
+
+Then copy the disc again from the start (delete the image and its `.map`): the fixups are applied
+while the sectors are read, so an image that is already complete does not get them.
+
+The log also gives the disc's BD+ **content code generation**, from the date in the `00000.svm`
+header (libbdplus's table: generation 1 is 2007, generation 8 is 2010 with native code, up to 16 in
+2013). libbdplus, and so this port, is only tested up to generation 3: for a newer disc, running its
+BD+ program with the player files will probably fail, and a conversion table made for that disc is
+what works. The log says so for such discs.
+
+**Menus.** The detection reads `BDMV/index.bdmv` and says whether the first playback, the top menu
+and the titles are HDMV or BD-J programs. BD-J menus are Java programs on the disc: the copy keeps
+them as they are, and they only appear in a player with Java (PowerDVD; VLC or Kodi with a 64-bit
+Java installed). Without Java the titles play, with no menu.
 
 **Mark the image as decrypted** renames `AACS` to `AACX` (and `BDSVM` to `BDSVX` when BD+ was
 applied) in both copies of the UDF metadata, so libbluray players (VLC, Kodi) open the image without

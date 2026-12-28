@@ -89,6 +89,8 @@ namespace xISOBurn.Core
         /// <summary>Blu-ray: true when AACS (and possibly BD+) is decrypted while copying.</summary>
         public bool BlurayDecrypting;
         public long BlurayUnitsDecrypted, BlurayUnitsFailed;
+        /// <summary>Blu-ray: the disc uses BD+ and its fixups could not be applied (no conversion table).</summary>
+        public bool BdplusMissing;
         public string Sha256;
         /// <summary>All the checksums of the finished image (also in NAME.hashes); null until computed.</summary>
         public ImageHashes Hashes;
@@ -402,6 +404,7 @@ namespace xISOBurn.Core
             {
                 result.BlurayUnitsDecrypted = _bd.UnitsDecrypted;
                 result.BlurayUnitsFailed = _bd.UnitsFailed;
+                result.BdplusMissing = _bd.BdplusMissing;
             }
             if (_css != null)
             {
@@ -422,7 +425,8 @@ namespace xISOBurn.Core
                 _log.Info("Blu-ray this run: " + _bd.UnitsDecrypted.ToString("N0") + " AACS unit(s) decrypted" +
                           (_bd.UnitsFailed > 0 ? ", " + _bd.UnitsFailed.ToString("N0") + " could not be decrypted (copied as read)" : "") +
                           (_bd.BdplusReady ? ", " + _bd.PatchesApplied.ToString("N0") + " BD+ patch(es) applied" : "") +
-                          (_bd.MarkDecrypted ? ", " + _bd.RenamesApplied + " directory entr(y/ies) renamed to mark the image as decrypted" : "") + ".");
+                          (_bd.MarkDecrypted ? ", " + _bd.RenamesApplied + " directory entr(y/ies) renamed to mark the image as decrypted" : "") + "." +
+                          (_bd.BdplusMissing ? " BD+ NOT applied: the clips it protects keep their errors (see the BD+ lines of this log for what to install)." : ""));
             if (_retried > 0)
                 _log.Info("Retries this run: " + _recovered + " of " + _retried + " sector(s) recovered.");
             _log.Info(result.Finished ? "Nothing left to try." : result.Cancelled ? "Cancelled; run again to resume." :

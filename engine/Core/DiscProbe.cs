@@ -29,6 +29,8 @@ namespace xISOBurn.Core
         public bool Udf;
         /// <summary>Blu-ray: AACS directory present / BD+ program present (from the UDF listing).</summary>
         public bool Aacs, Bdplus;
+        /// <summary>Blu-ray: what BDMV/index.bdmv starts (BD-J menus need a player with Java); null if not read.</summary>
+        public Bluray.BdIndex BdIndex;
         public long TotalSectors = -1;
         public string TotalSource = "";
         public List<DiscFile> Files = new List<DiscFile>();
@@ -149,6 +151,7 @@ namespace xISOBurn.Core
                         p.Bdplus = udf.Find("BDSVM/00000.svm") != null;
                         log.Info("UDF: \"" + udf.VolumeId + "\", " + udf.Files.Count + " files" +
                                  (p.Aacs ? ", AACS" : ", no AACS") + (p.Bdplus ? ", BD+" : "") + ".");
+                        await ReadIndexAsync(p, udf, log);
                     }
                 }
                 catch (Exception ex)
@@ -277,12 +280,39 @@ namespace xISOBurn.Core
             if (MmcProfiles.IsBluray(Profile) && Udf)
                 yield return "Protection: " + (Aacs ? "AACS" + (Bdplus ? " + BD+" : "") + " (decrypted while copying with the Blu-ray key files)" : "none") +
                              (Files.Count > 0 ? " | " + Files.Count + " files" : "");
+            if (BdIndex != null && BdIndex.BdjMenus)
+                yield return "Menus: BD-J (Java). They need a player with Java: PowerDVD, or VLC / Kodi with a 64-bit Java installed; without it the titles play with no menu";
             yield return "Size: " + TotalSectors.ToString("N0") + " sectors (" + FormatSize(TotalSectors, SectorBytes) + ")" +
                          (Pfi != null && Pfi.NumberOfLayers > 1 ? " | layer change at LBA " + Pfi.Layer0Sectors.ToString("N0") : "");
             if (Cpst >= 0)
                 yield return "Protection: " + CpstName(Cpst) + (Cpst == 1 ? " (the image may come out scrambled)" : "") +
                              (Files.Count > 0 ? " | " + Files.Count + " files" : "") +
                              (Warnings.Count > 0 ? " | " + Warnings.Count + " warning(s) in the log" : "");
+        }
+
+        /// <summary>BDMV/index.bdmv (a few KiB): are the menus BD-J? Best effort; a failure only costs the hint.</summary>
+        private static async Task ReadIndexAsync(DiscProbe p, Bluray.UdfReader udf, Logger log)
+        {
+            var f = udf.Find("BDMV/index.bdmv");
+            if (f == null) return;
+            try
+            {
+                string error;
+                var index = Bluray.BdIndex.Parse(await udf.ReadAllAsync(f, 1 << 20), out error);
+                if (index == null)
+                {
+                    log.Info("BDMV/index.bdmv: " + error + ".");
+                    return;
+                }
+                p.BdIndex = index;
+                log.Info("Navigation (index.bdmv): " + index.Describe() + "." +
+                         (index.BdjMenus ? " The menus are BD-J programs: they need a player with Java (PowerDVD, or VLC / Kodi with a 64-bit Java); " +
+                                           "without Java the titles play but no menu appears. The copy keeps them as they are." : ""));
+            }
+            catch (Exception ex)
+            {
+                log.Info("BDMV/index.bdmv could not be read: " + ex.Message);
+            }
         }
 
         private static string CpstName(int cpst)

@@ -48,6 +48,8 @@ namespace xISOBurn.Bluray
 
         public bool AacsReady { get; private set; }
         public bool BdplusReady { get; private set; }
+        /// <summary>The disc uses BD+ but no conversion table was obtained: the copy lacks the BD+ fixups.</summary>
+        public bool BdplusMissing { get; private set; }
         public long UnitsDecrypted, UnitsFailed, PatchesApplied;
 
         /// <summary>
@@ -209,10 +211,12 @@ namespace xISOBurn.Bluray
             return await _udf.ReadAllAsync(f, 16 * 1024 * 1024);
         }
 
-        private void LogMissingFixups()
+        private void LogMissingFixups(byte[] mk, int generation)
         {
+            BdplusMissing = true;
             Log("BD+: no conversion table. The copy is decrypted (AACS) but the BD+ fixups are missing: " +
                 "the video of this disc will show errors until a player with BD+ support (or a conversion table) fixes it.");
+            Log("BD+: " + BdplusSession.InstallHint(mk, generation));
         }
 
         private async Task StartBdplusAsync(CancellationToken ct)
@@ -224,6 +228,8 @@ namespace xISOBurn.Bluray
                 return;
             }
             Log("BD+: the disc uses BD+ (BDSVM/00000.svm, " + svmFile.Size.ToString("N0") + " bytes).");
+            // The media key names a cached conversion table, also in the advice when BD+ cannot be applied.
+            byte[] mk = await _aacs.GetMediaKeyAsync();
             // Like libbdplus (loader_load_svm), only the 0x18-byte header and the code section it
             // declares are read, at most the VM's memory: discs pad the file (20 MiB is common), so
             // its size says nothing. Reading the whole file and refusing it when larger than the
@@ -234,10 +240,9 @@ namespace xISOBurn.Bluray
             if (got != want)
             {
                 Log("BD+: BDSVM/00000.svm could not be read (" + got.ToString("N0") + " of " + want.ToString("N0") + " bytes).");
-                LogMissingFixups();
+                LogMissingFixups(mk, -1);
                 return;
             }
-            byte[] mk = await _aacs.GetMediaKeyAsync();
             byte[] vid = await _aacs.GetVolumeIdAsync();
             var clips = new List<uint>();
             foreach (var s in _streams) clips.Add(s.Clip);
@@ -255,7 +260,7 @@ namespace xISOBurn.Bluray
             }
             if (!ok)
             {
-                LogMissingFixups();
+                LogMissingFixups(mk, session.Generation);
                 return;
             }
             foreach (var s in _streams)
