@@ -21,6 +21,8 @@ namespace xISOBurn.Bluray.Bdplus
         /// <summary>A segment key (SEGK) table: the fixups come from the streams (SegkStream); null otherwise.</summary>
         public ConvTable StreamTable { get; private set; }
         public string Source { get; private set; }
+        /// <summary>The disc's content code generation (from the 00000.svm header); -1 before Run.</summary>
+        public int Generation { get; private set; } = -1;
 
         public BdplusSession(string folder, Action<string> log)
         {
@@ -36,6 +38,15 @@ namespace xISOBurn.Bluray.Bdplus
         /// </summary>
         public bool Run(byte[] svm, byte[] vid, byte[] mk, IList<uint> clips, BdplusFileRead read, CancellationToken ct)
         {
+            int date;
+            Generation = DlxVm.Generation(svm, out date);
+            if (Generation >= 0)
+                _log("BD+: content code generation " + Generation + " (" + (date >> 16) + "-" + ((date >> 8) & 0xff).ToString("D2") + "-" +
+                     (date & 0xff).ToString("D2") + ")" +
+                     (Generation > DlxVm.LastTestedGeneration
+                         ? ", newer than libbdplus is tested with (up to " + DlxVm.LastTestedGeneration + "): running it with the player files will " +
+                           "probably fail, so a conversion table made for this disc is the way that works."
+                         : "."));
             ConvTable table = mk != null ? LoadCached(mk) : null;
             if (table != null)
             {
@@ -48,7 +59,14 @@ namespace xISOBurn.Bluray.Bdplus
                     _log("BD+: no Volume ID, so the BD+ program of the disc cannot run (add the disc's | I | entry to KEYDB.cfg).");
                     return false;
                 }
-                var config = BdplusConfig.Load(Path.Combine(_folder, "vm0"));
+                string vm0 = Path.Combine(_folder, "vm0");
+                if (!Directory.Exists(vm0) || Directory.GetFiles(vm0, "*", SearchOption.AllDirectories).Length == 0)
+                {
+                    // Without the player files the program has no keys to answer the disc with.
+                    _log("BD+: no conversion table for this disc and no BD+ player files (vm0), so the disc's BD+ program cannot run.");
+                    return false;
+                }
+                var config = BdplusConfig.Load(vm0);
                 foreach (var n in config.Notes) _log("BD+: " + n + ".");
                 var m = new BdplusMachine(config, read, _log);
                 m.Cancelled = () => ct.IsCancellationRequested;
@@ -58,8 +76,6 @@ namespace xISOBurn.Bluray.Bdplus
                     _log("BD+: BDSVM/00000.svm: " + err + ".");
                     return false;
                 }
-                _log("BD+: content code generation " + m.Gen + " (" + (m.Date >> 16) + "-" + ((m.Date >> 8) & 0xff).ToString("D2") + "-" +
-                     (m.Date & 0xff).ToString("D2") + ")" + (m.Gen > 3 ? "; libbdplus only knows generations up to 3, this may fail" : "") + ".");
                 Buffer.BlockCopy(vid, 0, m.VolumeId, 0, 16);
                 if (mk != null) Buffer.BlockCopy(mk, 0, m.MediaKey, 0, 16);
                 else _log("BD+: no media key: the content code may fail.");
@@ -112,6 +128,26 @@ namespace xISOBurn.Bluray.Bdplus
             _log("BD+: conversion table from the " + Source + ": " + table.Tables.Count + " table(s); " + Patches.Count +
                  " clip(s) get " + total.ToString("N0") + " patch(es).");
             return true;
+        }
+
+        /// <summary>
+        /// What to install so BD+ can be applied, and how (xISOBurn ships none of it). 'mk' (the media key,
+        /// from AACS) gives the file name of this disc's conversion table; null if unknown.
+        /// </summary>
+        public static string InstallHint(byte[] mk, int generation = -1)
+        {
+            string table = mk != null ? Big.Hex(mk).ToLowerInvariant() + ".bin" : "<media key>.bin";
+            bool newer = generation > DlxVm.LastTestedGeneration;
+            return "to apply BD+, install one of these (xISOBurn includes neither): " +
+                   "a conversion table made for this disc, named " + table + " (kept in bdplus/convtab)" +
+                   (newer ? " - the one that works for this disc's generation " + generation + " -" : "") + ", " +
+                   "or the libbdplus player files" + (newer ? " (probably not enough for generation " + generation + ")" : "") + ": " +
+                   BdplusConfig.MemoryMapFile + ", " + BdplusConfig.AesKeysFile + ", " +
+                   BdplusConfig.EcdsaKeysFile + ", device_discovery_1.bin to device_discovery_5.bin and the memory files " +
+                   BdplusConfig.MemoryMapFile + " names (kept in bdplus/vm0). " + Platform.AddKeysHint +
+                   ": a single file goes by its name (a .bin named after a media key is a table, any other is a player file), " +
+                   "and a .zip keeps its vm0/ and convtab/ folders. Then copy the disc again from the start (delete the image and " +
+                   "its .map first): the fixups are applied while the sectors are read.";
         }
 
         private ConvTable LoadCached(byte[] mk)
