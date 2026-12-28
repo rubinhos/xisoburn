@@ -209,6 +209,12 @@ namespace xISOBurn.Bluray
             return await _udf.ReadAllAsync(f, 16 * 1024 * 1024);
         }
 
+        private void LogMissingFixups()
+        {
+            Log("BD+: no conversion table. The copy is decrypted (AACS) but the BD+ fixups are missing: " +
+                "the video of this disc will show errors until a player with BD+ support (or a conversion table) fixes it.");
+        }
+
         private async Task StartBdplusAsync(CancellationToken ct)
         {
             var svmFile = _udf.Find("BDSVM/00000.svm");
@@ -218,10 +224,17 @@ namespace xISOBurn.Bluray
                 return;
             }
             Log("BD+: the disc uses BD+ (BDSVM/00000.svm, " + svmFile.Size.ToString("N0") + " bytes).");
-            var svm = await _udf.ReadAllAsync(svmFile, DlxVm.MemorySize + 0x18);
-            if (svm == null)
+            // Like libbdplus (loader_load_svm), only the 0x18-byte header and the code section it
+            // declares are read, at most the VM's memory: discs pad the file (20 MiB is common), so
+            // its size says nothing. Reading the whole file and refusing it when larger than the
+            // memory left BD+ unapplied on such discs.
+            long want = Math.Min(svmFile.Size, (long)DlxVm.MemorySize + 0x18);
+            var svm = new byte[want];
+            int got = await _udf.ReadAsync(svmFile, 0, svm, 0, (int)want);
+            if (got != want)
             {
-                Log("BD+: BDSVM/00000.svm could not be read.");
+                Log("BD+: BDSVM/00000.svm could not be read (" + got.ToString("N0") + " of " + want.ToString("N0") + " bytes).");
+                LogMissingFixups();
                 return;
             }
             byte[] mk = await _aacs.GetMediaKeyAsync();
@@ -242,8 +255,7 @@ namespace xISOBurn.Bluray
             }
             if (!ok)
             {
-                Log("BD+: no conversion table. The copy is decrypted (AACS) but the BD+ fixups are missing: " +
-                    "the video of this disc will show errors until a player with BD+ support (or a conversion table) fixes it.");
+                LogMissingFixups();
                 return;
             }
             foreach (var s in _streams)
