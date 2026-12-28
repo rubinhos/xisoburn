@@ -31,6 +31,12 @@ namespace xISOBurn.Core
         public bool Aacs, Bdplus;
         /// <summary>Blu-ray: what BDMV/index.bdmv starts (BD-J menus need a player with Java); null if not read.</summary>
         public Bluray.BdIndex BdIndex;
+        /// <summary>Blu-ray: the disc library metadata (the disc's name); null if the disc has none.</summary>
+        public Bluray.Nav.BdMeta BdMeta;
+        /// <summary>Blu-ray: the relevant titles (distinct playlists of 1 minute or more) and the main one (-1 if none).</summary>
+        public List<Bluray.Nav.BdTitle> BdTitles;
+        public int BdMainTitle = -1;
+        public int BdPlaylists;
         public long TotalSectors = -1;
         public string TotalSource = "";
         public List<DiscFile> Files = new List<DiscFile>();
@@ -152,6 +158,7 @@ namespace xISOBurn.Core
                         log.Info("UDF: \"" + udf.VolumeId + "\", " + udf.Files.Count + " files" +
                                  (p.Aacs ? ", AACS" : ", no AACS") + (p.Bdplus ? ", BD+" : "") + ".");
                         await ReadIndexAsync(p, udf, log);
+                        await ReadNavigationAsync(p, udf, log);
                     }
                 }
                 catch (Exception ex)
@@ -280,6 +287,17 @@ namespace xISOBurn.Core
             if (MmcProfiles.IsBluray(Profile) && Udf)
                 yield return "Protection: " + (Aacs ? "AACS" + (Bdplus ? " + BD+" : "") + " (decrypted while copying with the Blu-ray key files)" : "none") +
                              (Files.Count > 0 ? " | " + Files.Count + " files" : "");
+            if (BdMeta != null && BdMeta.Name.Length > 0)
+                yield return "Title: " + BdMeta.Name + (BdMeta.NumSets > 1 ? " (disc " + BdMeta.SetNumber + " of " + BdMeta.NumSets + ")" : "");
+            if (BdTitles != null && BdMainTitle >= 0)
+                yield return "Main title: " + Bluray.Nav.BdTitles.Describe(BdTitles[BdMainTitle]);
+            if (BdTitles != null)
+            {
+                int longOnes = 0;
+                foreach (var t in BdTitles) if (t.Length.TotalMinutes >= 10) longOnes++;
+                yield return "Titles: " + BdPlaylists + " playlists, " + BdTitles.Count + " distinct of 1 minute or more, " +
+                             longOnes + " of 10 minutes or more (list in the log)";
+            }
             if (BdIndex != null && BdIndex.BdjMenus)
                 yield return "Menus: BD-J (Java). They need a player with Java: PowerDVD, or VLC / Kodi with a 64-bit Java installed; without it the titles play with no menu";
             yield return "Size: " + TotalSectors.ToString("N0") + " sectors (" + FormatSize(TotalSectors, SectorBytes) + ")" +
@@ -312,6 +330,77 @@ namespace xISOBurn.Core
             catch (Exception ex)
             {
                 log.Info("BDMV/index.bdmv could not be read: " + ex.Message);
+            }
+        }
+
+        /// <summary>Discs with obfuscated playlists can carry thousands; past this many only the count is given.</summary>
+        private const int MaxPlaylists = 2000;
+        private const uint MinTitleSeconds = 60;
+
+        /// <summary>
+        /// The disc's name (META/DL) and titles (PLAYLIST), with the libbluray navigation ports in
+        /// Bluray/Nav. Small files read through UDF; best effort: a failure only costs the information.
+        /// </summary>
+        private static async Task ReadNavigationAsync(DiscProbe p, Bluray.UdfReader udf, Logger log)
+        {
+            try
+            {
+                var metaNames = new List<string>();
+                var playlists = new List<Bluray.UdfFile>();
+                foreach (var f in udf.Files)
+                {
+                    string path = f.Path.Replace('\\', '/');
+                    if (path.StartsWith("BDMV/META/DL/", StringComparison.OrdinalIgnoreCase) && path.IndexOf('/', 13) < 0)
+                        metaNames.Add(path.Substring(13));
+                    else if (path.StartsWith("BDMV/PLAYLIST/", StringComparison.OrdinalIgnoreCase) && path.IndexOf('/', 14) < 0 &&
+                             path.EndsWith(".mpls", StringComparison.OrdinalIgnoreCase))
+                        playlists.Add(f);
+                }
+
+                string metaFile = Bluray.Nav.BdMeta.Choose(metaNames);
+                if (metaFile != null)
+                {
+                    var mf = udf.Find("BDMV/META/DL/" + metaFile);
+                    string error;
+                    var meta = mf != null ? Bluray.Nav.BdMeta.Parse(await udf.ReadAllAsync(mf, 1 << 20), metaFile.Substring(5, 3), out error) : null;
+                    if (meta != null && meta.Name.Length > 0)
+                    {
+                        p.BdMeta = meta;
+                        log.Info("Disc title (" + metaFile + "): " + meta.Describe() + ".");
+                    }
+                }
+
+                p.BdPlaylists = playlists.Count;
+                if (playlists.Count == 0) return;
+                if (playlists.Count > MaxPlaylists)
+                {
+                    log.Info("Titles: " + playlists.Count + " playlists (obfuscated?); not listed.");
+                    return;
+                }
+                playlists.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
+                var parsed = new List<KeyValuePair<string, Bluray.Nav.Mpls>>();
+                int bad = 0;
+                foreach (var f in playlists)
+                {
+                    string error;
+                    var pl = Bluray.Nav.Mpls.Parse(await udf.ReadAllAsync(f, 1 << 20), out error);
+                    if (pl != null) parsed.Add(new KeyValuePair<string, Bluray.Nav.Mpls>(f.Path.Substring(14), pl));
+                    else bad++;
+                }
+                int main;
+                p.BdTitles = Bluray.Nav.BdTitles.Relevant(parsed, MinTitleSeconds, out main);
+                p.BdMainTitle = main;
+                log.Info("Titles: " + playlists.Count + " playlists" + (bad > 0 ? " (" + bad + " unreadable)" : "") + ", " + p.BdTitles.Count +
+                         " distinct of " + MinTitleSeconds + " s or more" +
+                         (main >= 0 ? "; main title " + Bluray.Nav.BdTitles.Describe(p.BdTitles[main]) : "") + ".");
+                var byLength = new List<Bluray.Nav.BdTitle>(p.BdTitles);
+                byLength.Sort((a, b) => b.Playlist.Duration.CompareTo(a.Playlist.Duration));
+                foreach (var t in byLength)
+                    log.Info("  " + Bluray.Nav.BdTitles.Describe(t) + " | clips " + string.Join(", ", t.Clips));
+            }
+            catch (Exception ex)
+            {
+                log.Info("Titles could not be read: " + ex.Message);
             }
         }
 

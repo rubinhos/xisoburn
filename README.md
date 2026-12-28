@@ -256,6 +256,14 @@ The paths below are in `engine/`, except the Xbox drive access in `xbox-app/xISO
   conversion table are applied as fixed patches per aligned unit. Cached segment key (SEGK) tables
   use the streaming patcher of `segment.c` (`ts_parse_desc_0x89`, `segment_patch`, in
   `Bluray/Bdplus/SegkStream.cs`), run in order over each clip of the finished image.
+- **[libbluray](https://code.videolan.org/videolan/libbluray)** by VideoLAN and contributors
+  (LGPL-2.1-or-later), its navigation parsers ported at 1.5.2 (`c0aaaab2`) into `Bluray/` and
+  `Bluray/Nav/`, to describe a disc (playback, menus and copy protection stay with the players):
+  `index.bdmv` (`index_parse.c`, menus HDMV or BD-J), the playlists (`mpls_parse.c`: play items,
+  angles, stream table, marks), the title list and main title choice of `navigation.c` (duplicate and
+  repeated-clip filters, `_pl_guess_main_title`; its HD audio test compares the coding type, which
+  is what libbluray's code means but does not do), and the disc name of `meta_parse.c`
+  (`BDMV/META/DL/bdmt_*.xml`). The bit reader follows `util/bits.h`.
 - **[GNU ddrescue](https://www.gnu.org/software/ddrescue/)**. The multi-pass copy follows its ideas:
   - a fast first pass that skips damaged areas;
   - a fill pass, then sector-by-sector scraping and retry passes;
