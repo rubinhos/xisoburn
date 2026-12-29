@@ -10,6 +10,7 @@ The copy engine shared by the two xISOBurn apps:
 |--------|----------|
 | `Core/` | Disc detection, multi-pass rescue (`RescueJob`), sector map, disc scan, ISO 9660 file list |
 | `Css/` | CSS: C# port of libdvdcss |
+| `Dvd/` | DVD-Video titles and the VOB sectors no title plays: C# ports of libdvdread (IFO) and libdvdnav (titles) |
 | `Bluray/` | AACS and BD+: C# ports of libaacs and libbdplus, UDF reader, key folder |
 | `Scsi/` | SCSI commands, results, sense data, MMC profile names |
 | `Util/` | Logger and byte helpers |

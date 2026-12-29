@@ -113,6 +113,27 @@ The port is in `engine/Css/`:
 | `CppmCipher.cs` | the C2 cipher, `process_mkb`, `cppm_decrypt_block`, `mpeg2_reset_cci` and the CPPM device keys (`src/libdvdcpxm.c`) |
 | `CssSession.cs` | `GetBusKey`, `dvdcss_disckey`, `dvdcss_titlekey`, `CrackTitleKey` (`src/css.c`) |
 
+## DVD-Video titles and decoy sectors
+
+The disc detection reads the DVD-Video information files (`VIDEO_TS.IFO` and every `VTS_nn_0.IFO`,
+or their `.BUP` backups if an IFO cannot be read). IFO files are never scrambled, so this works before
+CSS is set up. It lists the titles with their length, chapters and angles, and picks the longest as
+the main title.
+
+The IFOs also say where each VOB set lies and which sectors its cells play. Copy protections such as
+ARccOS (Sony) and X-Project (Disney) put unreadable sectors on purpose in VOB areas that no title or
+menu plays: a player never reads them, but a copy that insists on them takes hours. So:
+
+- a disc that reads well is still copied whole, unused areas included;
+- when a read fails inside a VOB area that no cell plays, the rest of that area is left as zeros
+  without reading it, and the scrape and retry passes skip those sectors (the map records them as
+  bad, with the reason);
+- a failure anywhere else follows the normal passes.
+
+If an information file cannot be read at all, every VOB sector counts as used and nothing is skipped.
+The log lists the titles and the unused ranges. The port is in `engine/Dvd/` (`DvdIfo.cs` from
+libdvdread, `DvdNav.cs` with the title model of libdvdnav).
+
 ## Blu-ray (AACS and BD+)
 
 Blu-ray decryption needs key files that you provide; the app ships none. Upload them under **Blu-ray
