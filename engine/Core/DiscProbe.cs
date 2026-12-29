@@ -37,6 +37,8 @@ namespace xISOBurn.Core
         public List<Bluray.Nav.BdTitle> BdTitles;
         public int BdMainTitle = -1;
         public int BdPlaylists;
+        /// <summary>DVD-Video: the titles and the VOB sectors no title or menu plays (Dvd/DvdNav); null if not a DVD-Video.</summary>
+        public Dvd.DvdNav DvdInfo;
         public long TotalSectors = -1;
         public string TotalSource = "";
         public List<DiscFile> Files = new List<DiscFile>();
@@ -132,6 +134,8 @@ namespace xISOBurn.Core
                     log.Info("Could not list the files: " + ex.Message);
                 }
             }
+            if (!MmcProfiles.IsBluray(p.Profile) && p.Files.Exists(f => f.Path.StartsWith("VIDEO_TS/", StringComparison.OrdinalIgnoreCase)))
+                await ReadDvdNavigationAsync(p, drive, timeout, log);
             rc = await drive.SendAsync(ScsiCommands.Read10(256, 1), SectorSize, sec, 0, timeout);
             if (rc.Success && Bytes.LE16(sec, 0) == 2)
             {
@@ -298,6 +302,9 @@ namespace xISOBurn.Core
                 yield return "Titles: " + BdPlaylists + " playlists, " + BdTitles.Count + " distinct of 1 minute or more, " +
                              longOnes + " of 10 minutes or more (list in the log)";
             }
+            if (DvdInfo != null && DvdInfo.Titles.Count > 0)
+                yield return "Titles: " + DvdInfo.Titles.Count + (DvdInfo.MainTitle >= 0 ? " | main: " + DvdInfo.Titles[DvdInfo.MainTitle].Describe() : "") +
+                             (DvdInfo.Unused != null && DvdInfo.Unused.Sectors > 0 ? " | " + DvdInfo.Unused.Sectors.ToString("N0") + " VOB sectors outside every title" : "");
             if (BdIndex != null && BdIndex.BdjMenus)
                 yield return "Menus: BD-J (Java). They need a player with Java: PowerDVD, or VLC / Kodi with a 64-bit Java installed; without it the titles play with no menu";
             yield return "Size: " + TotalSectors.ToString("N0") + " sectors (" + FormatSize(TotalSectors, SectorBytes) + ")" +
@@ -401,6 +408,50 @@ namespace xISOBurn.Core
             catch (Exception ex)
             {
                 log.Info("Titles could not be read: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// DVD-Video: titles, chapters and lengths from the IFO files, and the VOB sectors outside every
+        /// cell (the libdvdread/libdvdnav ports in Dvd/). IFO files are never scrambled, so this works
+        /// before CSS is set up. Best effort: a failure only costs the information.
+        /// </summary>
+        private static async Task ReadDvdNavigationAsync(DiscProbe p, OpticalDrive drive, uint timeout, Logger log)
+        {
+            try
+            {
+                Dvd.DvdNav.SectorRead read = async (lba, count) =>
+                {
+                    var b = new byte[count * SectorSize];
+                    var r = await drive.SendAsync(ScsiCommands.Read10((uint)lba, count), b.Length, b, 0, timeout);
+                    return r.Success && r.DataLength >= b.Length ? b : null;
+                };
+                var nav = await Dvd.DvdNav.ReadAsync(read, p.Files);
+                if (nav == null) return;
+                p.DvdInfo = nav;
+                foreach (var n in nav.Notes) log.Info("DVD navigation: " + n + ".");
+                log.Info("DVD titles: " + nav.Titles.Count + (nav.Provider.Length > 0 ? " (provider \"" + nav.Provider + "\")" : "") +
+                         (nav.MainTitle >= 0 ? "; main " + nav.Titles[nav.MainTitle].Describe() : "") + ".");
+                foreach (var t in nav.Titles)
+                    if (t.Duration.TotalSeconds >= MinTitleSeconds) log.Info("  " + t.Describe());
+                if (nav.Unused != null)
+                {
+                    log.Info("DVD VOB sectors: " + nav.VobSectors + ", of which " + nav.Unused.Sectors + " in " + nav.Unused.Count +
+                             " range(s) are played by no title or menu" +
+                             (nav.Unused.Sectors > 0 ? "; if they cannot be read (protections such as ARccOS put bad sectors there) " +
+                                                       "the copy leaves them as zeros instead of insisting" : "") + ".");
+                    int shown = 0;
+                    foreach (var r in nav.Unused.Ranges())
+                    {
+                        if (++shown > 20) { log.Info("  ..."); break; }
+                        var f = IsoFiles.FileAt(p.Files, r[0]);
+                        log.Info("  LBA " + r[0] + "-" + (r[1] - 1) + " (" + (r[1] - r[0]) + ")" + (f != null ? " in " + f.Path : ""));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Info("DVD navigation could not be read: " + ex.Message);
             }
         }
 

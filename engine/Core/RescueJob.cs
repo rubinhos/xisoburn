@@ -438,6 +438,9 @@ namespace xISOBurn.Core
             _log.Info(result.Finished ? "Nothing left to try." : result.Cancelled ? "Cancelled; run again to resume." :
                       result.Error != null ? "Stopped: " + result.Error : "Paused; run again to continue.");
             _log.Info("Disc: " + _map.Summary());
+            if (_unusedSkipped > 0)
+                _log.Info("DVD: " + _unusedSkipped + " sector(s) in areas no title or menu plays were left as zeros after a failed read " +
+                          "(copy-protection decoys); the titles do not need them.");
             _log.Info("Time this run: " + FormatTime(result.Elapsed));
             LogBadRanges();
             LogFileCoverage();
@@ -618,6 +621,7 @@ namespace xISOBurn.Core
 
                     var r = await ReadAsync(pos, n);
                     int failedPieces = 0;
+                    long unusedSkipTo = -1;
                     if (Ok(r, n))
                     {
                         await StoreAsync(pos, n);
@@ -631,6 +635,15 @@ namespace xISOBurn.Core
                             int m = (int)Math.Min(EccBlock - p % EccBlock, pos + n - p);
                             var rp = (m == n) ? r : await ReadAsync(p, m);
                             if (Ok(rp, m)) await StoreAsync(p, m);
+                            else if (Unused(p) && Unused(p + m - 1))
+                            {
+                                // Played by no DVD title or menu (a protection's decoy area): zeros, and skip the rest of it.
+                                _map.Set(p, m, SectorState.Bad, UnusedError);
+                                _unusedSkipped += m;
+                                long rangeEnd = Math.Min(end, _probe.DvdInfo.Unused.RangeEnd(p));
+                                if (rangeEnd > unusedSkipTo) unusedSkipTo = rangeEnd;
+                                // not counted as a failure: no reason to slow down or jump elsewhere
+                            }
                             else
                             {
                                 _map.Set(p, m, SectorState.Pending, ErrorText(rp));
@@ -644,6 +657,14 @@ namespace xISOBurn.Core
 
                     long next = pos + n;
                     _phaseDone += n;
+                    if (unusedSkipTo > next)
+                    {
+                        long skipped = MarkUnused(next, unusedSkipTo);
+                        _log.Info("LBA " + pos + " failed in a DVD area no title or menu plays: LBA " + next + "-" + (unusedSkipTo - 1) +
+                                  " left as zeros without reading (" + skipped + " sector(s)).");
+                        _phaseDone += skipped;
+                        next = unusedSkipTo;
+                    }
 
                     if (failedPieces > 0)
                     {
@@ -674,15 +695,49 @@ namespace xISOBurn.Core
             EndPhase();
         }
 
+        private const string UnusedError = "not read: in a DVD area no title or menu plays";
+        private long _unusedSkipped;
+
+        /// <summary>DVD-Video: the sector is in a VOB but outside every cell (see Dvd/DvdNav).</summary>
+        private bool Unused(long lba)
+        {
+            return _probe.DvdInfo != null && _probe.DvdInfo.Unused != null && _probe.DvdInfo.Unused.Contains(lba);
+        }
+
+        /// <summary>Marks the untried sectors of [from, to) bad without reading them; returns how many.</summary>
+        private long MarkUnused(long from, long to)
+        {
+            long count = 0, pos = from;
+            while ((pos = _map.NextWith(SectorState.Untried, pos, to)) < to)
+            {
+                long e = _map.RunEnd(pos, to);
+                _map.Set(pos, e - pos, SectorState.Bad, UnusedError);
+                count += e - pos;
+                pos = e;
+            }
+            _unusedSkipped += count;
+            return count;
+        }
+
         /// <summary>One attempt per sector over every sector in the given state (scrape and retry passes).</summary>
         private async Task SectorPassAsync(string phase, SectorState target, long first, long end)
         {
             BeginPhase(phase, _map.CountIn(target, first, end));
             long recovered = 0;
             long pos = first;
+            long unused = 0;
             while ((pos = _map.NextWith(target, pos, end)) < end)
             {
                 _ct.ThrowIfCancellationRequested();
+                if (Unused(pos))
+                {
+                    // Played by no DVD title or menu: left as zeros, not read again.
+                    if (target != SectorState.Bad) _map.Set(pos, 1, SectorState.Bad, UnusedError);
+                    unused++;
+                    _phaseDone++;
+                    pos++;
+                    continue;
+                }
                 var r = await ReadAsync(pos, 1);
                 if (Ok(r, 1))
                 {
@@ -698,8 +753,9 @@ namespace xISOBurn.Core
                 pos++;
                 Report(pos);
             }
-            _log.Info(phase + ": recovered " + recovered + " of " + _phaseTotal + " sector(s).");
-            _retried += _phaseTotal;
+            _log.Info(phase + ": recovered " + recovered + " of " + (_phaseTotal - unused) + " sector(s)" +
+                      (unused > 0 ? "; " + unused + " in DVD areas no title or menu plays were not read again" : "") + ".");
+            _retried += _phaseTotal - unused;
             _recovered += recovered;
             EndPhase();
         }

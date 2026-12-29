@@ -264,6 +264,11 @@ The paths below are in `engine/`, except the Xbox drive access in `xbox-app/xISO
   repeated-clip filters, `_pl_guess_main_title`; its HD audio test compares the coding type, which
   is what libbluray's code means but does not do), and the disc name of `meta_parse.c`
   (`BDMV/META/DL/bdmt_*.xml`). The bit reader follows `util/bits.h`.
+- **[libdvdread](https://code.videolan.org/videolan/libdvdread)** and **[libdvdnav](https://code.videolan.org/videolan/libdvdnav)**
+  by VideoLAN and contributors (GPL-2.0-or-later), ported at `59a85db` and `5b8d2da` into `Dvd/`: the
+  parts of `ifo_read.c` / `ifo_types.h` a copy needs (title table, chapter tables, program chains and
+  their cells, menu and title VOB positions), and the title length of libdvdnav (each program chain
+  of a title counted once). Used to list the titles and to find the VOB sectors no title or menu plays.
 - **[GNU ddrescue](https://www.gnu.org/software/ddrescue/)**. The multi-pass copy follows its ideas:
   - a fast first pass that skips damaged areas;
   - a fill pass, then sector-by-sector scraping and retry passes;
